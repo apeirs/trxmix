@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -297,13 +298,60 @@ func RunningPID(id string) int {
 	return pid
 }
 
+// CheckPort returns an error if another program listens on addr, the SOCKS5
+// address client id is about to use. nym-socks5-client doesn't stop in that case:
+// it logs bindFailed, reports a finished startup and keeps running, while
+// requests go to whatever holds the port. A client that was just stopped gets a
+// few seconds to let go of it.
+func CheckPort(addr, id string) error {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		l, err := net.Listen("tcp", addr)
+		if err == nil {
+			return l.Close()
+		}
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return nil // not a conflict; Start reports it if the client can't listen either
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+	}
+	setup := "trxmix nym setup"
+	if id != DefaultID {
+		setup += " --id " + id
+	}
+	if _, err := os.Stat(ConfigPath(id)); err == nil {
+		setup += " --force"
+	}
+	host, port, _ := net.SplitHostPort(addr)
+	return fmt.Errorf("port %s on %s is already in use by another program (maybe another tool's nym-socks5-client). "+
+		"Stop that program, or use another port: `%s --port N`, then set TRXMIX_PROXY=%s:N", port, host, setup, host)
+}
+
+const bindFailed = "Failed to bind to address"
+
+func logHas(id, s string) bool {
+	b, _ := os.ReadFile(LogFile(id))
+	return strings.Contains(string(b), s)
+}
+
 // Start launches `nym-socks5-client run` in the background and waits until it
-// reports "Client startup finished".
+// reports "Client startup finished". It fails if the client's port is taken.
 func Start(binary, id string, wait time.Duration) (Status, error) {
 	if RunningPID(id) != 0 {
-		return GetStatus(id)
+		if !logHas(id, bindFailed) {
+			return GetStatus(id)
+		}
+		Stop(id) // it runs, but never got its port
 	}
 	if _, err := PatchConfig(id); err != nil {
+		return Status{}, err
+	}
+	conf, err := GetStatus(id)
+	if err != nil {
+		return Status{}, err
+	}
+	if err := CheckPort(conf.SOCKS5, id); err != nil {
 		return Status{}, err
 	}
 	logf, err := os.Create(LogFile(id))
@@ -327,8 +375,15 @@ func Start(binary, id string, wait time.Duration) (Status, error) {
 			return Status{}, fmt.Errorf("nym-socks5-client exited early:\n%s", tail(ansi.ReplaceAllString(string(b), ""), 2000))
 		case <-time.After(500 * time.Millisecond):
 		}
-		b, _ := os.ReadFile(LogFile(id))
-		if strings.Contains(string(b), "Client startup finished") {
+		if logHas(id, "Client startup finished") {
+			time.Sleep(300 * time.Millisecond) // it binds the port in parallel
+			if logHas(id, bindFailed) {
+				Stop(id)
+				if err := CheckPort(conf.SOCKS5, id); err != nil {
+					return Status{}, err
+				}
+				return Status{}, fmt.Errorf("nym-socks5-client could not listen on %s; see %s", conf.SOCKS5, LogFile(id))
+			}
 			return GetStatus(id)
 		}
 	}

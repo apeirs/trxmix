@@ -66,6 +66,13 @@ func cmdNym(args []string) {
 		} else {
 			if *force {
 				nym.Stop(*id)
+			}
+			if nym.RunningPID(*id) == 0 {
+				if err := nym.CheckPort(fmt.Sprintf("127.0.0.1:%d", *port), *id); err != nil {
+					die(err)
+				}
+			}
+			if *force {
 				_ = os.RemoveAll(nym.Home() + "/socks5-clients/" + *id)
 			}
 			prov := *provider

@@ -31,6 +31,7 @@ plain `http://127.0.0.1:8090` for that field. The node then sees a Nym exit gate
 
 ```
 export TRXMIX_NYM_SOCKS5=/path/to/nym-socks5-client    # official Nym release binary
+chmod +x "$TRXMIX_NYM_SOCKS5"    # first check its sha256 against the release's hashes.json
 go install github.com/apeirs/trxmix/cmd/trxmix@latest
 trxmix nym setup            # SOCKS5 on 127.0.0.1:1090 (--port to change; then set TRXMIX_PROXY)
 trxmix serve &
